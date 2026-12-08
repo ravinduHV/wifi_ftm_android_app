@@ -207,4 +207,88 @@ void main() {
       expect(out.y, closeTo(3.0, 0.25));
     });
   });
+
+  group('1-anchor circle and 2-anchor line localization', () {
+    test('solveOneAnchorCircle returns circle centered at anchor', () {
+      const obs = AnchorRangeObservation(
+        anchorX: 1.5,
+        anchorY: 2.5,
+        distanceMeters: 3.2,
+        stdDevMeters: 0.15,
+      );
+      final circle = solveOneAnchorCircle(obs);
+      expect(circle.centerX, 1.5);
+      expect(circle.centerY, 2.5);
+      expect(circle.radiusMeters, 3.2);
+      expect(circle.stdDevMeters, 0.15);
+    });
+
+    test('solveTwoAnchorLine computes intersection chord for overlapping circles', () {
+      final r = math.sqrt(8.0);
+      final a = AnchorRangeObservation(
+        anchorX: 0,
+        anchorY: 0,
+        distanceMeters: r,
+        stdDevMeters: 0.1,
+      );
+      final b = AnchorRangeObservation(
+        anchorX: 4,
+        anchorY: 0,
+        distanceMeters: r,
+        stdDevMeters: 0.1,
+      );
+
+      final line = solveTwoAnchorLine(a, b);
+      expect(line, isNotNull);
+      expect(line!.hasIntersections, isTrue);
+      expect(line.midX, closeTo(2.0, 1e-6));
+      expect(line.midY, closeTo(0.0, 1e-6));
+      expect(line.startX, closeTo(2.0, 1e-6));
+      expect(line.endX, closeTo(2.0, 1e-6));
+      expect(line.startY.abs(), closeTo(2.0, 1e-6));
+      expect(line.endY.abs(), closeTo(2.0, 1e-6));
+      expect(line.startY, closeTo(-line.endY, 1e-6));
+    });
+
+    test('solveTwoAnchorLine returns perpendicular line for non-overlapping circles', () {
+      const a = AnchorRangeObservation(
+        anchorX: 0,
+        anchorY: 0,
+        distanceMeters: 1.0,
+        stdDevMeters: 0.2,
+      );
+      const b = AnchorRangeObservation(
+        anchorX: 4,
+        anchorY: 0,
+        distanceMeters: 2.0,
+        stdDevMeters: 0.2,
+      );
+
+      final line = solveTwoAnchorLine(a, b);
+      expect(line, isNotNull);
+      expect(line!.hasIntersections, isFalse);
+      expect(line.midX, closeTo(1.5, 1e-6));
+      expect(line.midY, closeTo(0.0, 1e-6));
+      expect(line.startX, closeTo(1.5, 1e-6));
+      expect(line.endX, closeTo(1.5, 1e-6));
+      expect((line.startY - line.endY).abs(), greaterThan(1.0));
+    });
+
+    test('solveTwoAnchorLine returns null for coincident anchors', () {
+      const a = AnchorRangeObservation(
+        anchorX: 1,
+        anchorY: 1,
+        distanceMeters: 2.0,
+        stdDevMeters: 0.1,
+      );
+      const b = AnchorRangeObservation(
+        anchorX: 1,
+        anchorY: 1,
+        distanceMeters: 2.5,
+        stdDevMeters: 0.1,
+      );
+
+      expect(solveTwoAnchorLine(a, b), isNull);
+    });
+  });
 }

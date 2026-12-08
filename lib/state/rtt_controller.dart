@@ -66,6 +66,8 @@ class RttAppState {
   final String? statusMessage;
   final String? lastError;
   final PositionEstimate? positionEstimate;
+  final CircleLocalization? circleLocalization;
+  final LineLocalization? lineLocalization;
   final List<PositionEstimate> positionTrail;
   final bool isRecording;
   final int rawLogRows;
@@ -86,6 +88,8 @@ class RttAppState {
     this.statusMessage,
     this.lastError,
     this.positionEstimate,
+    this.circleLocalization,
+    this.lineLocalization,
     this.positionTrail = const [],
     this.isRecording = false,
     this.rawLogRows = 0,
@@ -108,6 +112,11 @@ class RttAppState {
     String? lastError,
     bool clearError = false,
     PositionEstimate? positionEstimate,
+    bool clearPositionEstimate = false,
+    CircleLocalization? circleLocalization,
+    bool clearCircleLocalization = false,
+    LineLocalization? lineLocalization,
+    bool clearLineLocalization = false,
     List<PositionEstimate>? positionTrail,
     bool? isRecording,
     int? rawLogRows,
@@ -128,7 +137,15 @@ class RttAppState {
       isRanging: isRanging ?? this.isRanging,
       statusMessage: statusMessage ?? this.statusMessage,
       lastError: clearError ? null : (lastError ?? this.lastError),
-      positionEstimate: positionEstimate ?? this.positionEstimate,
+      positionEstimate: clearPositionEstimate
+          ? null
+          : (positionEstimate ?? this.positionEstimate),
+      circleLocalization: clearCircleLocalization
+          ? null
+          : (circleLocalization ?? this.circleLocalization),
+      lineLocalization: clearLineLocalization
+          ? null
+          : (lineLocalization ?? this.lineLocalization),
       positionTrail: positionTrail ?? this.positionTrail,
       isRecording: isRecording ?? this.isRecording,
       rawLogRows: rawLogRows ?? this.rawLogRows,
@@ -409,56 +426,77 @@ class RttController extends StateNotifier<RttAppState> {
       }
     }
 
-    // Attempt 2D trilateration with >= 3 valid calibrated anchors.
+    // Compute 2D localization:
+    // 1 valid anchor  -> circle
+    // 2 valid anchors -> straight line
+    // >= 3 anchors    -> 2D point via trilateration
     final observations = prepareObservations(
       anchors: state.anchors,
       latestMeasurements: updatedMap,
       stdDevThresholdMeters: state.settings.stdDevThresholdMeters,
     );
 
-    PositionEstimate? newEst = state.positionEstimate;
+    PositionEstimate? newEst;
+    CircleLocalization? newCircle;
+    LineLocalization? newLine;
     List<PositionEstimate> newTrail = state.positionTrail;
 
-    final solved = TrilaterationSolver.solve(
-      observations,
-      initialX: state.positionEstimate?.x,
-      initialY: state.positionEstimate?.y,
-    );
-
-    if (solved != null) {
-      double estX = solved.x;
-      double estY = solved.y;
-      if (state.settings.smoothingEnabled) {
-        final smoothed = _kalman.update(estX, estY);
-        estX = smoothed.x;
-        estY = smoothed.y;
-      }
-
-      final estimate = PositionEstimate(
-        x: estX,
-        y: estY,
-        residualRmsMeters: solved.residualRmsMeters,
-        anchorCount: solved.anchorCount,
-        timestamp: DateTime.now(),
+    if (observations.length >= 3) {
+      final solved = TrilaterationSolver.solve(
+        observations,
+        initialX: state.positionEstimate?.x,
+        initialY: state.positionEstimate?.y,
       );
-      newEst = estimate;
-      newTrail = [...state.positionTrail, estimate];
-      if (newTrail.length > _maxTrailLength) {
-        newTrail = newTrail.sublist(newTrail.length - _maxTrailLength);
-      }
 
-      if (_csvLogger.isRecording) {
-        _csvLogger.logPositionEstimate(
-          estimate: estimate,
-          groundTruthX: state.groundTruthX,
-          groundTruthY: state.groundTruthY,
+      if (solved != null) {
+        double estX = solved.x;
+        double estY = solved.y;
+        if (state.settings.smoothingEnabled) {
+          final smoothed = _kalman.update(estX, estY);
+          estX = smoothed.x;
+          estY = smoothed.y;
+        }
+
+        final estimate = PositionEstimate(
+          x: estX,
+          y: estY,
+          residualRmsMeters: solved.residualRmsMeters,
+          anchorCount: solved.anchorCount,
+          timestamp: DateTime.now(),
         );
+        newEst = estimate;
+        newTrail = [...state.positionTrail, estimate];
+        if (newTrail.length > _maxTrailLength) {
+          newTrail = newTrail.sublist(newTrail.length - _maxTrailLength);
+        }
+
+        if (_csvLogger.isRecording) {
+          _csvLogger.logPositionEstimate(
+            estimate: estimate,
+            groundTruthX: state.groundTruthX,
+            groundTruthY: state.groundTruthY,
+          );
+        }
       }
+    } else if (observations.length == 2) {
+      final line = solveTwoAnchorLine(observations[0], observations[1]);
+      if (line != null) {
+        newLine = line;
+      } else {
+        newCircle = solveOneAnchorCircle(observations[0]);
+      }
+    } else if (observations.length == 1) {
+      newCircle = solveOneAnchorCircle(observations[0]);
     }
 
     state = state.copyWith(
       latestMeasurements: updatedMap,
       positionEstimate: newEst,
+      clearPositionEstimate: newEst == null,
+      circleLocalization: newCircle,
+      clearCircleLocalization: newCircle == null,
+      lineLocalization: newLine,
+      clearLineLocalization: newLine == null,
       positionTrail: newTrail,
       rawLogRows: _csvLogger.rawRowCount,
       posLogRows: _csvLogger.posRowCount,

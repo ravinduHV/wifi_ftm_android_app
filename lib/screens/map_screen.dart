@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/anchor.dart';
 import '../models/ranging_measurement.dart';
+import '../positioning/trilateration.dart';
 import '../state/rtt_controller.dart';
 
 class MapScreen extends ConsumerWidget {
@@ -14,6 +15,8 @@ class MapScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final appState = ref.watch(rttControllerProvider);
     final est = appState.positionEstimate;
+    final circle = appState.circleLocalization;
+    final line = appState.lineLocalization;
 
     double? gtError;
     if (est != null &&
@@ -22,6 +25,31 @@ class MapScreen extends ConsumerWidget {
       final dx = est.x - appState.groundTruthX!;
       final dy = est.y - appState.groundTruthY!;
       gtError = math.sqrt(dx * dx + dy * dy);
+    }
+
+    final String headline;
+    final String subtitle;
+    if (est != null) {
+      headline =
+          'Point: (${est.x.toStringAsFixed(2)}, ${est.y.toStringAsFixed(2)}) m';
+      subtitle = 'Anchors used: ${est.anchorCount} | '
+          'RMS: ${est.residualRmsMeters.toStringAsFixed(2)} m | '
+          'Filter: ${appState.settings.smoothingEnabled ? "Kalman" : "Raw"}';
+    } else if (line != null) {
+      headline =
+          'Line: (${line.startX.toStringAsFixed(2)}, ${line.startY.toStringAsFixed(2)}) '
+          '- (${line.endX.toStringAsFixed(2)}, ${line.endY.toStringAsFixed(2)}) m';
+      subtitle = line.hasIntersections
+          ? '2 anchors active | Straight line between circle intersections'
+          : '2 anchors active | Estimated straight line (no exact overlap)';
+    } else if (circle != null) {
+      headline = 'Circle: r = ${circle.radiusMeters.toStringAsFixed(2)} m';
+      subtitle =
+          '1 anchor active at (${circle.centerX.toStringAsFixed(1)}, ${circle.centerY.toStringAsFixed(1)}) m '
+          '| std: ${circle.stdDevMeters.toStringAsFixed(2)} m';
+    } else {
+      headline = 'Est: Waiting for >= 1 valid anchor';
+      subtitle = '1 anchor: circle | 2 anchors: line | >= 3 anchors: point';
     }
 
     return Scaffold(
@@ -36,25 +64,21 @@ class MapScreen extends ConsumerWidget {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          est != null
-                              ? 'Est: (${est.x.toStringAsFixed(2)}, ${est.y.toStringAsFixed(2)}) m'
-                              : 'Est: Waiting for >= 3 valid anchors',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          est != null
-                              ? 'Anchors used: ${est.anchorCount} | '
-                                  'RMS: ${est.residualRmsMeters.toStringAsFixed(2)} m | '
-                                  'Filter: ${appState.settings.smoothingEnabled ? "Kalman" : "Raw"}'
-                              : 'Configure >= 3 anchors and start ranging.',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            headline,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            subtitle,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
                     ),
                     if (gtError != null)
                       Chip(
@@ -82,6 +106,8 @@ class MapScreen extends ConsumerWidget {
                       anchors: appState.anchors,
                       latestMeasurements: appState.latestMeasurements,
                       estimate: est,
+                      circleLocalization: circle,
+                      lineLocalization: line,
                       trail: appState.positionTrail,
                       groundTruthX: appState.groundTruthX,
                       groundTruthY: appState.groundTruthY,
@@ -101,6 +127,8 @@ class PositioningMapPainter extends CustomPainter {
   final List<Anchor> anchors;
   final Map<String, RangingMeasurement> latestMeasurements;
   final PositionEstimate? estimate;
+  final CircleLocalization? circleLocalization;
+  final LineLocalization? lineLocalization;
   final List<PositionEstimate> trail;
   final double? groundTruthX;
   final double? groundTruthY;
@@ -109,6 +137,8 @@ class PositioningMapPainter extends CustomPainter {
     required this.anchors,
     required this.latestMeasurements,
     required this.estimate,
+    required this.circleLocalization,
+    required this.lineLocalization,
     required this.trail,
     required this.groundTruthX,
     required this.groundTruthY,
@@ -121,11 +151,27 @@ class PositioningMapPainter extends CustomPainter {
     final xs = <double>[
       ...anchors.map((a) => a.x),
       if (estimate != null) estimate!.x,
+      if (circleLocalization != null) ...[
+        circleLocalization!.centerX - circleLocalization!.radiusMeters,
+        circleLocalization!.centerX + circleLocalization!.radiusMeters,
+      ],
+      if (lineLocalization != null) ...[
+        lineLocalization!.startX,
+        lineLocalization!.endX,
+      ],
       if (groundTruthX != null) groundTruthX!,
     ];
     final ys = <double>[
       ...anchors.map((a) => a.y),
       if (estimate != null) estimate!.y,
+      if (circleLocalization != null) ...[
+        circleLocalization!.centerY - circleLocalization!.radiusMeters,
+        circleLocalization!.centerY + circleLocalization!.radiusMeters,
+      ],
+      if (lineLocalization != null) ...[
+        lineLocalization!.startY,
+        lineLocalization!.endY,
+      ],
       if (groundTruthY != null) groundTruthY!,
     ];
 
@@ -237,7 +283,10 @@ class PositioningMapPainter extends CustomPainter {
       _drawLabel(canvas, 'GT', gtPos + const Offset(8, 2), Colors.green.shade800);
     }
 
-    // 5. Draw current estimated position
+    // 5. Draw current localization geometry:
+    //    - 3+ anchors: red point
+    //    - 2 anchors:  red straight line (+ intersection markers)
+    //    - 1 anchor:   red circle (+ radius line & label)
     if (estimate != null) {
       final estPos = toCanvas(estimate!.x, estimate!.y);
       canvas.drawCircle(estPos, 8, Paint()..color = Colors.red);
@@ -248,6 +297,65 @@ class PositioningMapPainter extends CustomPainter {
           ..color = Colors.white
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2,
+      );
+    } else if (lineLocalization != null) {
+      final line = lineLocalization!;
+      final p1 = toCanvas(line.startX, line.startY);
+      final p2 = toCanvas(line.endX, line.endY);
+      final linePaint = Paint()
+        ..color = Colors.red
+        ..strokeWidth = 3.0
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(p1, p2, linePaint);
+
+      final dotFill = Paint()..color = Colors.red;
+      final dotBorder = Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2;
+
+      if (line.hasIntersections) {
+        for (final pt in [p1, p2]) {
+          canvas.drawCircle(pt, 6, dotFill);
+          canvas.drawCircle(pt, 6, dotBorder);
+        }
+      } else {
+        final mid = toCanvas(line.midX, line.midY);
+        canvas.drawCircle(mid, 5, dotFill);
+        canvas.drawCircle(mid, 5, dotBorder);
+      }
+    } else if (circleLocalization != null) {
+      final circle = circleLocalization!;
+      final center = toCanvas(circle.centerX, circle.centerY);
+      final radiusPx = circle.radiusMeters * pixelsPerMeter;
+
+      canvas.drawCircle(
+        center,
+        radiusPx,
+        Paint()..color = Colors.red.withValues(alpha: 0.08),
+      );
+      canvas.drawCircle(
+        center,
+        radiusPx,
+        Paint()
+          ..color = Colors.red
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.8,
+      );
+
+      final edge = Offset(center.dx + radiusPx, center.dy);
+      canvas.drawLine(
+        center,
+        edge,
+        Paint()
+          ..color = Colors.red.withValues(alpha: 0.6)
+          ..strokeWidth = 1.5,
+      );
+      _drawLabel(
+        canvas,
+        'r = ${circle.radiusMeters.toStringAsFixed(2)} m',
+        Offset((center.dx + edge.dx) / 2 - 22, center.dy - 16),
+        Colors.red.shade800,
       );
     }
 

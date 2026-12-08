@@ -35,6 +35,122 @@ class TrilaterationResult {
   });
 }
 
+/// 1-anchor localization: possible 2D positions lie on a circle around the anchor.
+class CircleLocalization {
+  final double centerX;
+  final double centerY;
+  final double radiusMeters;
+  final double stdDevMeters;
+
+  const CircleLocalization({
+    required this.centerX,
+    required this.centerY,
+    required this.radiusMeters,
+    required this.stdDevMeters,
+  });
+}
+
+/// 2-anchor localization: straight line (chord / radical axis) perpendicular to
+/// the baseline between the two anchors.
+class LineLocalization {
+  final double startX;
+  final double startY;
+  final double endX;
+  final double endY;
+  final double midX;
+  final double midY;
+  final bool hasIntersections;
+
+  const LineLocalization({
+    required this.startX,
+    required this.startY,
+    required this.endX,
+    required this.endY,
+    required this.midX,
+    required this.midY,
+    required this.hasIntersections,
+  });
+}
+
+/// Builds a 1-anchor [CircleLocalization] from a single observation.
+CircleLocalization solveOneAnchorCircle(AnchorRangeObservation obs) {
+  return CircleLocalization(
+    centerX: obs.anchorX,
+    centerY: obs.anchorY,
+    radiusMeters: obs.distanceMeters,
+    stdDevMeters: obs.stdDevMeters,
+  );
+}
+
+/// Computes the 2-anchor straight-line localization (chord connecting the two
+/// circle intersection points, or perpendicular line through the equal-error
+/// baseline point when noisy circles do not overlap).
+///
+/// Returns `null` only if the two anchors have identical coordinates.
+LineLocalization? solveTwoAnchorLine(
+  AnchorRangeObservation a,
+  AnchorRangeObservation b,
+) {
+  final dx = b.anchorX - a.anchorX;
+  final dy = b.anchorY - a.anchorY;
+  final d = math.sqrt(dx * dx + dy * dy);
+  if (d < 1e-6) {
+    return null;
+  }
+
+  final ux = dx / d;
+  final uy = dy / d;
+  final nx = -uy;
+  final ny = ux;
+
+  final r1 = a.distanceMeters;
+  final r2 = b.distanceMeters;
+  final distAlong = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+  final hSq = r1 * r1 - distAlong * distAlong;
+
+  if (hSq > 1e-9) {
+    final h = math.sqrt(hSq);
+    final midX = a.anchorX + distAlong * ux;
+    final midY = a.anchorY + distAlong * uy;
+    return LineLocalization(
+      startX: midX + h * nx,
+      startY: midY + h * ny,
+      endX: midX - h * nx,
+      endY: midY - h * ny,
+      midX: midX,
+      midY: midY,
+      hasIntersections: true,
+    );
+  }
+
+  // Tangent or non-overlapping circles: place perpendicular line at the
+  // equal-error point along the anchor baseline.
+  final double clampedAlong;
+  if (r1 + r2 <= d) {
+    clampedAlong = (d + r1 - r2) / 2.0;
+  } else if (r1 - r2 >= d) {
+    clampedAlong = (r1 + r2 + d) / 2.0;
+  } else if (r2 - r1 >= d) {
+    clampedAlong = -(r1 + r2 - d) / 2.0;
+  } else {
+    clampedAlong = distAlong;
+  }
+
+  final midX = a.anchorX + clampedAlong * ux;
+  final midY = a.anchorY + clampedAlong * uy;
+  final halfLen = math.max(1.0, math.min(r1, r2));
+
+  return LineLocalization(
+    startX: midX + halfLen * nx,
+    startY: midY + halfLen * ny,
+    endX: midX - halfLen * nx,
+    endY: midY - halfLen * ny,
+    midX: midX,
+    midY: midY,
+    hasIntersections: false,
+  );
+}
+
 /// Filters raw ranging measurements, applies per-anchor calibration offsets,
 /// and builds valid [AnchorRangeObservation]s for trilateration.
 List<AnchorRangeObservation> prepareObservations({
